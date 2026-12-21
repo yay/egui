@@ -188,7 +188,9 @@ pub(crate) fn interact(
         }
     }
 
-    if dragged.is_none() {
+    // A backend can cancel a pending press by resetting the pointer without a release.
+    // Losing the hit target in that case must not turn the press into a drag.
+    if dragged.is_none() && input.pointer.any_down() {
         // Check if we started dragging something new:
         if let Some(widget) = interaction.potential_drag_id.and_then(|id| widgets.get(id))
             && widget.enabled
