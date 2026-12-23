@@ -1533,6 +1533,15 @@ impl Tessellator {
             return;
         }
 
+        if let Shape::Backdrop(mut effect) = shape {
+            effect.transform(transform);
+            out_primitives.push(ClippedPrimitive {
+                clip_rect,
+                primitive: Primitive::Backdrop(effect),
+            });
+            return;
+        }
+
         if let Shape::Clear(rect) = shape {
             out_primitives.push(ClippedPrimitive {
                 clip_rect,
@@ -1572,7 +1581,9 @@ impl Tessellator {
                         Primitive::Mesh(output_mesh) => {
                             output_mesh.texture_id != shape.texture_id()
                         }
-                        Primitive::Callback(_) | Primitive::Clear(_) => true,
+                        Primitive::Callback(_) | Primitive::Backdrop(_) | Primitive::Clear(_) => {
+                            true
+                        }
                     }
             }
         };
@@ -1675,6 +1686,7 @@ impl Tessellator {
             Shape::Callback(_) => {
                 panic!("Shape::Callback passed to Tessellator");
             }
+            Shape::Backdrop(_) => panic!("Shape::Backdrop needs clipped tessellation"),
             Shape::Clear(_) => {
                 panic!("Shape::Clear passed to Tessellator");
             }
@@ -2571,6 +2583,7 @@ impl Tessellator {
                 && match &p.primitive {
                     Primitive::Mesh(mesh) => !mesh.is_empty(),
                     Primitive::Callback(_) => true,
+                    Primitive::Backdrop(effect) => effect.rect().intersects(p.clip_rect),
                     Primitive::Clear(rect) => rect.intersects(p.clip_rect),
                 }
         });
@@ -2612,6 +2625,7 @@ impl Tessellator {
                 | Shape::LineSegment { .. }
                 | Shape::Rect(_)
                 | Shape::Callback(_)
+                | Shape::Backdrop(_)
                 | Shape::Clear(_) => false,
             }
         }
@@ -2622,7 +2636,7 @@ impl Tessellator {
             match shape {
                 Shape::Vec(shapes) => shapes.iter().all(|s| fits_one_mesh(s, texture)),
                 Shape::Noop => true,
-                Shape::Callback(_) | Shape::Clear(_) => false,
+                Shape::Callback(_) | Shape::Backdrop(_) | Shape::Clear(_) => false,
                 // A brush's texture ID alone cannot predict the batches. An outline or
                 // the thin-line fallback can also require the default texture.
                 Shape::Rect(rect) if rect.brush.is_some() => false,

@@ -3,7 +3,7 @@
 use epaint::{CornerRadius, FontColorTransferFunction, Shadow, Stroke, TextOptions};
 
 use crate::{
-    ComboBox, CursorIcon, Grid, Response, RichText, Ui, WidgetText,
+    Backdrop, ComboBox, CursorIcon, Grid, Response, RichText, Ui, WidgetText,
     ecolor::Color32,
     reset_button_with,
     widgets::{DragValue, Slider},
@@ -99,6 +99,8 @@ pub struct Visuals {
 
     pub window_corner_radius: CornerRadius,
     pub window_shadow: Shadow,
+    /// Background filter for floating windows.
+    pub window_backdrop: Backdrop,
     pub window_fill: Color32,
     pub window_stroke: Stroke,
 
@@ -111,6 +113,8 @@ pub struct Visuals {
     pub panel_fill: Color32,
 
     pub popup_shadow: Shadow,
+    /// Background filter shared by popups, menus and tooltips.
+    pub popup_backdrop: Backdrop,
 
     pub resize_corner_size: f32,
 
@@ -338,6 +342,7 @@ impl Visuals {
             error_fg_color: Color32::from_rgb(255, 0, 0),  // red
 
             window_corner_radius: CornerRadius::same(6),
+            window_backdrop: Backdrop::NONE,
             window_shadow: Shadow {
                 offset: [10, 20],
                 blur: 15,
@@ -352,6 +357,7 @@ impl Visuals {
 
             panel_fill: Color32::from_gray(27),
 
+            popup_backdrop: Backdrop::NONE,
             popup_shadow: Shadow {
                 offset: [6, 10],
                 blur: 8,
@@ -498,6 +504,7 @@ impl Visuals {
 
             window_corner_radius,
             window_shadow,
+            window_backdrop,
             window_fill,
             window_stroke,
             window_highlight_topmost,
@@ -507,6 +514,7 @@ impl Visuals {
             panel_fill,
 
             popup_shadow,
+            popup_backdrop,
 
             resize_corner_size,
 
@@ -669,6 +677,10 @@ impl Visuals {
                     ui.label("Shadow");
                     ui.add(window_shadow);
                     ui.end_row();
+
+                    ui.label("Backdrop");
+                    ui.add(window_backdrop);
+                    ui.end_row();
                 });
 
             ui.checkbox(window_highlight_topmost, "Highlight topmost Window");
@@ -685,6 +697,10 @@ impl Visuals {
 
                     ui.label("Shadow");
                     ui.add(popup_shadow);
+                    ui.end_row();
+
+                    ui.label("Backdrop");
+                    ui.add(popup_backdrop);
                     ui.end_row();
                 });
         });

@@ -26,7 +26,7 @@ pub use {
     close_tag::ClosableTag,
     collapsing_header::{CollapsingHeader, CollapsingResponse},
     combo_box::*,
-    frame::Frame,
+    frame::{Backdrop, Frame},
     modal::{Modal, ModalResponse},
     panel::*,
     popup::*,

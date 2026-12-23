@@ -205,6 +205,7 @@ impl PaintStats {
             | Shape::Rect { .. }
             | Shape::CubicBezier(_)
             | Shape::QuadraticBezier(_)
+            | Shape::Backdrop(_)
             | Shape::Clear(_) => {}
             Shape::Path(path_shape) => {
                 self.shape_path += AllocInfo::from_slice(&path_shape.points);

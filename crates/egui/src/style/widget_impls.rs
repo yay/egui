@@ -196,6 +196,23 @@ impl Widget for &mut Stroke {
     }
 }
 
+impl Widget for &mut crate::Backdrop {
+    fn ui(self, ui: &mut Ui) -> Response {
+        ui.horizontal(|ui| {
+            ui.add(
+                DragValue::new(&mut self.sigma)
+                    .range(0.0..=100.0)
+                    .speed(0.1)
+                    .suffix(" pt"),
+            )
+            .on_hover_text("Gaussian standard deviation. Zero disables the backdrop.");
+            ui.add(DragValue::new(&mut self.tint_alpha).prefix("Tint "))
+                .on_hover_text("Fill opacity multiplier from 0 to 255");
+        })
+        .response
+    }
+}
+
 impl Widget for &mut crate::Frame {
     fn ui(self, ui: &mut Ui) -> Response {
         let crate::Frame {
@@ -203,6 +220,7 @@ impl Widget for &mut crate::Frame {
             outer_margin,
             corner_radius,
             shadow,
+            backdrop,
             fill,
             stroke,
         } = self;
@@ -226,6 +244,10 @@ impl Widget for &mut crate::Frame {
 
                 ui.label("Shadow");
                 ui.add(shadow);
+                ui.end_row();
+
+                ui.label("Backdrop");
+                ui.add(backdrop);
                 ui.end_row();
 
                 ui.label("Fill");

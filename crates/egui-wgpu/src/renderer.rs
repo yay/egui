@@ -683,6 +683,7 @@ impl Renderer {
                         cbfn.0.paint(info, render_pass, &self.callback_resources);
                     }
                 }
+                Primitive::Backdrop(_) => {} // No backdrop capability on this backend.
                 Primitive::Clear(rect) => {
                     let rect = ScissorRect::new(
                         &clip_rect.intersect(*rect),
@@ -1066,7 +1067,7 @@ impl Renderer {
                         }
                         acc
                     }
-                    Primitive::Clear(_) => acc,
+                    Primitive::Backdrop(_) | Primitive::Clear(_) => acc,
                 }
             })
         };
@@ -1111,7 +1112,7 @@ impl Renderer {
                         self.index_buffer.slices.push(slice);
                         index_offset += size;
                     }
-                    Primitive::Callback(_) | Primitive::Clear(_) => {}
+                    Primitive::Callback(_) | Primitive::Backdrop(_) | Primitive::Clear(_) => {}
                 }
             }
         }
@@ -1157,7 +1158,7 @@ impl Renderer {
                         self.vertex_buffer.slices.push(slice);
                         vertex_offset += size;
                     }
-                    Primitive::Callback(_) | Primitive::Clear(_) => {}
+                    Primitive::Callback(_) | Primitive::Backdrop(_) | Primitive::Clear(_) => {}
                 }
             }
         }

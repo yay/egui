@@ -188,11 +188,71 @@ pub struct ClippedPrimitive {
     pub primitive: Primitive,
 }
 
-/// A rendering primitive: a [`Mesh`], a [`PaintCallback`], or a rect to clear.
+/// An ordered, viewport-local backdrop filter.
+///
+/// Capture before painting the subject's shadow, then composite after it.
+/// Pairs cannot overlap. A later pair sees prior output.
+/// Only emit these commands for renderers supporting backdrop filters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Backdrop {
+    /// Snapshot the background under `rect`, sampling beyond it for the filter kernel.
+    Capture {
+        /// Output bounds in points, before clipping.
+        rect: Rect,
+        /// Positive Gaussian standard deviation in points.
+        sigma: f32,
+    },
+    /// Draw the most recent capture inside its original bounds, consuming it.
+    Paint {
+        /// Output bounds in points, matching the capture.
+        rect: Rect,
+        /// Radius in points for all four corners.
+        radius: f32,
+        /// Distance in points over which the filter fades in from the rounded edge.
+        /// Zero gives a sharp, antialiased edge. Must be finite and nonnegative.
+        feather: f32,
+        /// Premultiplied modulation, normally white, including painter opacity.
+        color: Color32,
+    },
+}
+
+impl Backdrop {
+    /// Destination bounds, excluding the extra sampling margin.
+    pub fn rect(&self) -> Rect {
+        match *self {
+            Self::Capture { rect, .. } | Self::Paint { rect, .. } => rect,
+        }
+    }
+
+    /// Transform the filtered region and its lengths with the surrounding shapes.
+    pub(crate) fn transform(&mut self, transform: emath::TSTransform) {
+        let rect = match self {
+            Self::Capture { rect, sigma } => {
+                *sigma *= transform.scaling;
+                rect
+            }
+            Self::Paint {
+                rect,
+                radius,
+                feather,
+                ..
+            } => {
+                *radius *= transform.scaling;
+                *feather *= transform.scaling;
+                rect
+            }
+        };
+        *rect = transform * *rect;
+    }
+}
+
+/// One drawing operation in paint order.
 #[derive(Clone, Debug)]
 pub enum Primitive {
     Mesh(Mesh),
     Callback(PaintCallback),
+    /// Snapshot or composite the filtered backdrop.
+    Backdrop(Backdrop),
 
     /// Sets the pixels of this rect (in points) to transparent black, without blending.
     ///

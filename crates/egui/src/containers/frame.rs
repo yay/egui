@@ -5,6 +5,31 @@ use crate::{
 };
 use epaint::{Color32, CornerRadius, Margin, MarginF32, Rect, Shadow, Shape, Stroke};
 
+/// A Gaussian blur of the pixels behind a frame, tinted with the frame's fill.
+///
+/// Requires a renderer supporting [`epaint::Backdrop`]. The filter is disabled by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+pub struct Backdrop {
+    /// Gaussian standard deviation in points. Nonpositive and nonfinite values disable blur.
+    pub sigma: f32,
+    /// Multiplier for the fill's opacity. Zero leaves only the blur, 255 keeps the full fill.
+    pub tint_alpha: u8,
+}
+
+impl Backdrop {
+    /// Keep the frame's normal fill without sampling anything behind it.
+    pub const NONE: Self = Self {
+        sigma: 0.0,
+        tint_alpha: 0,
+    };
+
+    /// Whether the configured blur has a valid, positive width.
+    pub fn is_enabled(self) -> bool {
+        self.sigma.is_finite() && self.sigma > 0.0
+    }
+}
+
 /// A frame around some content, including margin, colors, etc.
 ///
 /// ## Definitions
@@ -137,13 +162,17 @@ pub struct Frame {
 
     /// Optional drop-shadow behind the frame.
     pub shadow: Shadow,
+
+    /// Filter the background beneath the frame, before its shadow is drawn.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub backdrop: Backdrop,
 }
 
 #[test]
 fn frame_size() {
     assert_eq!(
         core::mem::size_of::<Frame>(),
-        32,
+        40, // Includes the backdrop settings.
         "Frame changed size! If it shrank - good! Update this test. If it grew - bad! Try to find a way to avoid it."
     );
     assert!(
@@ -164,6 +193,7 @@ impl Frame {
         corner_radius: CornerRadius::ZERO,
         outer_margin: Margin::ZERO,
         shadow: Shadow::NONE,
+        backdrop: Backdrop::NONE,
     };
 
     /// No colors, no margins, no border.
@@ -197,17 +227,14 @@ impl Frame {
             .inner_margin(style.spacing.window_margin)
             .corner_radius(style.visuals.window_corner_radius)
             .shadow(style.visuals.window_shadow)
+            .backdrop(style.visuals.window_backdrop)
             .fill(style.visuals.window_fill())
             .stroke(style.visuals.window_stroke())
     }
 
+    /// Menu frames share the popup appearance.
     pub fn menu(style: &Style) -> Self {
-        Self::new()
-            .inner_margin(style.spacing.menu_margin)
-            .corner_radius(style.visuals.menu_corner_radius)
-            .shadow(style.visuals.popup_shadow)
-            .fill(style.visuals.window_fill())
-            .stroke(style.visuals.window_stroke())
+        Self::popup(style)
     }
 
     pub fn popup(style: &Style) -> Self {
@@ -215,6 +242,7 @@ impl Frame {
             .inner_margin(style.spacing.menu_margin)
             .corner_radius(style.visuals.menu_corner_radius)
             .shadow(style.visuals.popup_shadow)
+            .backdrop(style.visuals.popup_backdrop)
             .fill(style.visuals.window_fill())
             .stroke(style.visuals.window_stroke())
     }
@@ -328,12 +356,32 @@ impl Frame {
         self
     }
 
+    /// Filter the pixels behind this frame. Pass [`Backdrop::NONE`] to override a theme.
+    ///
+    /// Only uniform corner radii support blur. Other frames retain their normal fill.
+    ///
+    /// ```
+    /// # egui::__run_test_ui(|ui| {
+    /// egui::Frame::popup(ui.style())
+    ///     .backdrop(egui::Backdrop { sigma: 10.0, tint_alpha: 160 })
+    ///     .show(ui, |ui| ui.label("Frosted"));
+    /// # });
+    /// ```
+    #[inline]
+    pub fn backdrop(mut self, backdrop: Backdrop) -> Self {
+        self.backdrop = backdrop;
+        self
+    }
+
     /// Opacity multiplier in gamma space.
     ///
     /// For instance, multiplying with `0.5`
     /// will make the frame half transparent.
     #[inline]
     pub fn multiply_with_opacity(mut self, opacity: f32) -> Self {
+        if opacity <= 0.0 {
+            self.backdrop = Backdrop::NONE;
+        }
         self.fill = self.fill.gamma_multiply(opacity);
         self.stroke.color = self.stroke.color.gamma_multiply(opacity);
         self.shadow.color = self.shadow.color.gamma_multiply(opacity);
@@ -348,6 +396,7 @@ impl Frame {
         self.fill = Color32::TRANSPARENT;
         self.stroke.color = Color32::TRANSPARENT;
         self.shadow = Shadow::NONE;
+        self.backdrop = Backdrop::NONE;
         self
     }
 }
@@ -462,9 +511,18 @@ impl Frame {
             corner_radius,
             outer_margin: _,
             shadow,
+            backdrop,
         } = *self;
 
         let widget_rect = self.widget_rect(content_rect);
+        let blur = backdrop.is_enabled()
+            && corner_radius.is_same()
+            && !(backdrop.tint_alpha == 255 && fill.is_opaque());
+        let fill = if blur {
+            fill.gamma_multiply(f32::from(backdrop.tint_alpha) / 255.0)
+        } else {
+            fill
+        };
 
         let frame_shape = Shape::Rect(epaint::RectShape::new(
             widget_rect,
@@ -474,12 +532,32 @@ impl Frame {
             epaint::StrokeKind::Inside,
         ));
 
-        if shadow == Default::default() {
-            frame_shape
-        } else {
-            let shadow = shadow.as_shape(widget_rect, corner_radius);
-            Shape::Vec(vec![Shape::from(shadow), frame_shape])
+        if !blur {
+            return if shadow == Shadow::NONE {
+                frame_shape
+            } else {
+                let shadow = shadow.as_shape(widget_rect, corner_radius);
+                Shape::Vec(vec![Shape::Rect(shadow), frame_shape])
+            };
         }
+
+        // Capture before the shadow so its interior cannot darken the blurred background.
+        let mut shapes = Vec::with_capacity(4);
+        shapes.push(Shape::Backdrop(epaint::Backdrop::Capture {
+            rect: widget_rect,
+            sigma: backdrop.sigma,
+        }));
+        if shadow != Shadow::NONE {
+            shapes.push(Shape::Rect(shadow.as_shape(widget_rect, corner_radius)));
+        }
+        shapes.push(Shape::Backdrop(epaint::Backdrop::Paint {
+            rect: widget_rect,
+            radius: f32::from(corner_radius.nw),
+            feather: 0.0,
+            color: Color32::WHITE,
+        }));
+        shapes.push(frame_shape);
+        Shape::Vec(shapes)
     }
 }
 
@@ -520,5 +598,84 @@ impl Prepared {
     pub fn end(self, ui: &mut Ui) -> Response {
         self.paint(ui);
         self.allocate_space(ui)
+    }
+}
+
+#[test]
+fn backdrop_only_tints_the_fill_and_preserves_frame_geometry() {
+    use epaint::Backdrop as Op;
+
+    let content = Rect::from_min_size(emath::Pos2::ZERO, emath::vec2(90.0, 55.0));
+    let frame = Frame::new()
+        .inner_margin(3)
+        .outer_margin(8)
+        .fill(Color32::WHITE)
+        .corner_radius(4)
+        .stroke(Stroke::new(1.0, Color32::BLACK));
+    let effect = Backdrop {
+        sigma: 6.5,
+        tint_alpha: 160,
+    };
+    let filtered = frame.backdrop(effect);
+    assert_eq!(filtered.outer_rect(content), frame.outer_rect(content));
+    let Shape::Vec(shapes) = filtered.paint(content) else {
+        panic!("expected backdrop commands");
+    };
+    let [
+        Shape::Backdrop(Op::Capture { rect, sigma }),
+        Shape::Backdrop(Op::Paint {
+            rect: output,
+            radius,
+            feather: 0.0,
+            ..
+        }),
+        Shape::Rect(surface),
+    ] = shapes.as_slice()
+    else {
+        panic!("a shadowless frame should only capture, composite and paint its surface");
+    };
+    assert_eq!(*rect, frame.widget_rect(content));
+    assert_eq!(rect, output);
+    assert_eq!(rect, &surface.rect);
+    assert_eq!(*sigma, effect.sigma);
+    assert_eq!(*radius, 4.0);
+    assert_eq!(surface.fill, Color32::from_white_alpha(160));
+    assert_eq!(surface.stroke, frame.stroke);
+}
+
+#[test]
+fn window_backdrop_is_optional_and_skips_unusable_filters() {
+    let content = Rect::from_min_size(emath::Pos2::ZERO, emath::vec2(90.0, 55.0));
+    let mut style = Style::default();
+    let ordinary = Frame::window(&style);
+    let effect = Backdrop {
+        sigma: 10.0,
+        tint_alpha: 160,
+    };
+    style.visuals.window_backdrop = effect;
+    let window = Frame::window(&style);
+    assert_eq!(window.backdrop, effect);
+    assert_eq!(Frame::popup(&style).backdrop, Backdrop::NONE);
+    assert_eq!(window.backdrop(Backdrop::NONE), ordinary);
+    assert_eq!(window.invisible().backdrop, Backdrop::NONE);
+    assert_eq!(window.multiply_with_opacity(0.0).backdrop, Backdrop::NONE);
+
+    for sigma in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        let disabled = window.backdrop(Backdrop { sigma, ..effect });
+        assert_eq!(disabled.paint(content), ordinary.paint(content));
+    }
+    let opaque = window.fill(Color32::WHITE).backdrop(Backdrop {
+        tint_alpha: 255,
+        ..effect
+    });
+    let asymmetric = window.corner_radius(CornerRadius {
+        nw: 4,
+        ..CornerRadius::ZERO
+    });
+    for fallback in [opaque, asymmetric] {
+        assert_eq!(
+            fallback.paint(content),
+            fallback.backdrop(Backdrop::NONE).paint(content)
+        );
     }
 }

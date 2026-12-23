@@ -76,6 +76,9 @@ pub enum Shape {
     /// Backend-specific painting.
     Callback(PaintCallback),
 
+    /// An ordered capture or composite, for renderers supporting backdrop filters.
+    Backdrop(crate::Backdrop),
+
     /// Sets the pixels of a rect to transparent black, replacing whatever was painted there
     /// before.
     ///
@@ -434,6 +437,7 @@ impl Shape {
             Self::QuadraticBezier(bezier) => bezier.visual_bounding_rect(),
             Self::CubicBezier(bezier) => bezier.visual_bounding_rect(),
             Self::Callback(custom) => custom.rect,
+            Self::Backdrop(effect) => effect.rect(),
             Self::Clear(rect) => *rect,
         }
     }
@@ -530,6 +534,7 @@ impl Shape {
             Self::Callback(shape) => {
                 shape.rect = transform * shape.rect;
             }
+            Self::Backdrop(effect) => effect.transform(transform),
             Self::Clear(rect) => {
                 *rect = transform * *rect;
             }

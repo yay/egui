@@ -776,3 +776,54 @@ impl Popup<'_> {
         ctx.memory(|mem| mem.popup_position(popup_id))
     }
 }
+
+#[test]
+fn popup_backdrops_use_the_local_style_unless_a_frame_is_supplied() {
+    use crate::Backdrop;
+    use epaint::{Backdrop as Op, Primitive};
+
+    let ctx = Context::default();
+    let draw = |kind, custom_frame| {
+        let mut result = Vec::new();
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(crate::RawInput::default(), |ui| {
+                let mut popup = Popup::new(
+                    Id::unique("backdrop_test"),
+                    ui.ctx().clone(),
+                    Pos2::new(20.0, 20.0),
+                    ui.layer_id(),
+                )
+                .kind(kind);
+                if custom_frame {
+                    popup = popup.frame(Frame::popup(ui.style()).backdrop(Backdrop::NONE));
+                }
+                popup.show(|ui| ui.set_min_size(vec2(80.0, 50.0)));
+            });
+            output.textures_delta.clear();
+            result = ctx.tessellate(output.shapes, output.pixels_per_point);
+        }
+        result.into_iter().map(|p| p.primitive).collect::<Vec<_>>()
+    };
+    let opaque = |kind, custom_frame| {
+        draw(kind, custom_frame)
+            .iter()
+            .all(|p| !matches!(p, Primitive::Backdrop(_)))
+    };
+    assert!(opaque(PopupKind::Menu, false));
+    let effect = Backdrop {
+        sigma: 10.0,
+        tint_alpha: 160,
+    };
+    ctx.all_styles_mut(|style| style.visuals.popup_backdrop = effect);
+    let ops = draw(PopupKind::Menu, false);
+    assert!(ops.windows(4).any(|window| matches!(
+        window,
+        [Primitive::Backdrop(Op::Capture { rect, sigma: 10.0 }), Primitive::Mesh(_),
+            Primitive::Backdrop(Op::Paint { rect: output, .. }), Primitive::Mesh(_)]
+            if rect == output
+    )));
+    for kind in [PopupKind::Popup, PopupKind::Tooltip, PopupKind::Menu] {
+        assert!(!opaque(kind, false));
+        assert!(opaque(kind, true));
+    }
+}

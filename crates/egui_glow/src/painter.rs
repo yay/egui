@@ -419,6 +419,7 @@ impl Painter {
                 Primitive::Mesh(mesh) => {
                     self.paint_mesh(mesh);
                 }
+                Primitive::Backdrop(_) => {} // No backdrop capability on this backend.
                 Primitive::Clear(rect) => {
                     // `glClear` has no rect arg, so we need to use the clip_rect
                     set_clip_rect(

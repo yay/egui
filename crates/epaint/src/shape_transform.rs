@@ -127,6 +127,9 @@ pub fn adjust_colors(
             // Can't tint user callback code
         }
 
+        Shape::Backdrop(crate::Backdrop::Paint { color, .. }) => adjust_color(color),
+        Shape::Backdrop(crate::Backdrop::Capture { .. }) => {}
+
         Shape::Clear(_) => {
             // Transparent black has no color to adjust.
         }
