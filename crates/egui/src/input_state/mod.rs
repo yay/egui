@@ -419,6 +419,7 @@ impl InputState {
                     phase,
                     source,
                     modifiers,
+                    ..
                 } => {
                     self.wheel.on_wheel_event(
                         viewport_rect,
