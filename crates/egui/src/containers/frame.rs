@@ -30,6 +30,30 @@ impl Backdrop {
     }
 }
 
+/// Popup colors independent of the window palette. The outline and optional inner
+/// highlight each occupy one physical pixel, without changing the frame's layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+pub struct PopupSurface {
+    /// Background before applying the backdrop's tint multiplier.
+    pub fill: Color32,
+    /// Color of the outermost pixel inside the popup.
+    pub outline: Color32,
+    /// Use transparent for a single outline.
+    pub highlight: Color32,
+}
+
+/// How a frame paints the space reserved by its stroke.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+pub enum StrokeMode {
+    /// Use the stroke's logical width.
+    #[default]
+    Points,
+    /// Draw a one-pixel outline and a second pixel just inside it in the given color.
+    Hairline { highlight: Color32 },
+}
+
 /// A frame around some content, including margin, colors, etc.
 ///
 /// ## Definitions
@@ -139,6 +163,10 @@ pub struct Frame {
     #[doc(alias = "border")]
     pub stroke: Stroke,
 
+    /// Affects painting only. Layout always uses the width of [`Self::stroke`].
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub stroke_mode: StrokeMode,
+
     /// The rounding of the _outer_ corner of the [`Self::stroke`]
     /// (or, if there is no stroke, the outer corner of [`Self::fill`]).
     ///
@@ -172,7 +200,7 @@ pub struct Frame {
 fn frame_size() {
     assert_eq!(
         core::mem::size_of::<Frame>(),
-        40, // Includes the backdrop settings.
+        48, // Includes the backdrop and stroke mode.
         "Frame changed size! If it shrank - good! Update this test. If it grew - bad! Try to find a way to avoid it."
     );
     assert!(
@@ -189,6 +217,7 @@ impl Frame {
     pub const NONE: Self = Self {
         inner_margin: Margin::ZERO,
         stroke: Stroke::NONE,
+        stroke_mode: StrokeMode::Points,
         fill: Color32::TRANSPARENT,
         corner_radius: CornerRadius::ZERO,
         outer_margin: Margin::ZERO,
@@ -237,14 +266,24 @@ impl Frame {
         Self::popup(style)
     }
 
+    /// Build the default popup frame. A custom popup surface replaces the window colors
+    /// but keeps the usual stroke width for placement, sizing and hit testing.
     pub fn popup(style: &Style) -> Self {
-        Self::new()
+        let mut frame = Self::new()
             .inner_margin(style.spacing.menu_margin)
             .corner_radius(style.visuals.menu_corner_radius)
             .shadow(style.visuals.popup_shadow)
             .backdrop(style.visuals.popup_backdrop)
             .fill(style.visuals.window_fill())
-            .stroke(style.visuals.window_stroke())
+            .stroke(style.visuals.window_stroke());
+        if let Some(surface) = style.visuals.popup_surface {
+            frame.fill = surface.fill;
+            frame.stroke.color = surface.outline;
+            frame.stroke_mode = StrokeMode::Hairline {
+                highlight: surface.highlight,
+            };
+        }
+        frame
     }
 
     /// A canvas to draw on.
@@ -289,10 +328,12 @@ impl Frame {
 
     /// The width and color of the outline around the frame.
     ///
+    /// An explicit stroke replaces any hairline and inner highlight.
     /// The width of the stroke is part of the total margin/padding of the frame.
     #[inline]
     pub fn stroke(mut self, stroke: impl Into<Stroke>) -> Self {
         self.stroke = stroke.into();
+        self.stroke_mode = StrokeMode::Points;
         self
     }
 
@@ -346,6 +387,7 @@ impl Frame {
         self.inner_margin =
             self.inner_margin + Margin::from(expansion + self.stroke.width - stroke.width);
         self.stroke = stroke;
+        self.stroke_mode = StrokeMode::Points;
         self
     }
 
@@ -384,6 +426,9 @@ impl Frame {
         }
         self.fill = self.fill.gamma_multiply(opacity);
         self.stroke.color = self.stroke.color.gamma_multiply(opacity);
+        if let StrokeMode::Hairline { highlight } = &mut self.stroke_mode {
+            *highlight = highlight.gamma_multiply(opacity);
+        }
         self.shadow.color = self.shadow.color.gamma_multiply(opacity);
         self
     }
@@ -395,6 +440,7 @@ impl Frame {
     pub fn invisible(mut self) -> Self {
         self.fill = Color32::TRANSPARENT;
         self.stroke.color = Color32::TRANSPARENT;
+        self.stroke_mode = StrokeMode::Points;
         self.shadow = Shadow::NONE;
         self.backdrop = Backdrop::NONE;
         self
@@ -502,12 +548,19 @@ impl Frame {
         InnerResponse::new(ret, response)
     }
 
-    /// Paint this frame as a shape.
+    /// Paint this frame at 1×. For hairlines on scaled displays use [`Self::paint_at_scale`].
     pub fn paint(&self, content_rect: Rect) -> Shape {
+        self.paint_at_scale(content_rect, 1.0)
+    }
+
+    /// Paint at a positive, finite display scale. Resolve hairlines only after computing
+    /// the logical bounds so that changing scale cannot resize or move the frame.
+    pub fn paint_at_scale(&self, content_rect: Rect, pixels_per_point: f32) -> Shape {
         let Self {
             inner_margin: _,
             fill,
-            stroke,
+            mut stroke,
+            stroke_mode,
             corner_radius,
             outer_margin: _,
             shadow,
@@ -515,6 +568,13 @@ impl Frame {
         } = *self;
 
         let widget_rect = self.widget_rect(content_rect);
+        let highlight = match stroke_mode {
+            StrokeMode::Points => Color32::TRANSPARENT,
+            StrokeMode::Hairline { highlight } => {
+                stroke.width = pixels_per_point.recip();
+                highlight
+            }
+        };
         let blur = backdrop.is_enabled()
             && corner_radius.is_same()
             && !(backdrop.tint_alpha == 255 && fill.is_opaque());
@@ -532,31 +592,42 @@ impl Frame {
             epaint::StrokeKind::Inside,
         ));
 
-        if !blur {
-            return if shadow == Shadow::NONE {
-                frame_shape
-            } else {
-                let shadow = shadow.as_shape(widget_rect, corner_radius);
-                Shape::Vec(vec![Shape::Rect(shadow), frame_shape])
-            };
+        let count = 1
+            + 2 * usize::from(blur)
+            + usize::from(shadow != Shadow::NONE)
+            + usize::from(highlight != Color32::TRANSPARENT);
+        if count == 1 {
+            return frame_shape;
         }
 
         // Capture before the shadow so its interior cannot darken the blurred background.
-        let mut shapes = Vec::with_capacity(4);
-        shapes.push(Shape::Backdrop(epaint::Backdrop::Capture {
-            rect: widget_rect,
-            sigma: backdrop.sigma,
-        }));
+        let mut shapes = Vec::with_capacity(count);
+        if blur {
+            shapes.push(Shape::Backdrop(epaint::Backdrop::Capture {
+                rect: widget_rect,
+                sigma: backdrop.sigma,
+            }));
+        }
         if shadow != Shadow::NONE {
             shapes.push(Shape::Rect(shadow.as_shape(widget_rect, corner_radius)));
         }
-        shapes.push(Shape::Backdrop(epaint::Backdrop::Paint {
-            rect: widget_rect,
-            radius: f32::from(corner_radius.nw),
-            feather: 0.0,
-            color: Color32::WHITE,
-        }));
+        if blur {
+            shapes.push(Shape::Backdrop(epaint::Backdrop::Paint {
+                rect: widget_rect,
+                radius: f32::from(corner_radius.nw),
+                feather: 0.0,
+                color: Color32::WHITE,
+            }));
+        }
         shapes.push(frame_shape);
+        if highlight != Color32::TRANSPARENT {
+            shapes.push(Shape::rect_stroke(
+                widget_rect.shrink(stroke.width),
+                corner_radius - 1,
+                Stroke::new(stroke.width, highlight),
+                epaint::StrokeKind::Inside,
+            ));
+        }
         Shape::Vec(shapes)
     }
 }
@@ -587,7 +658,9 @@ impl Prepared {
         let widget_rect = self.frame.widget_rect(content_rect);
 
         if ui.is_rect_visible(widget_rect) {
-            let shape = self.frame.paint(content_rect);
+            let shape = self
+                .frame
+                .paint_at_scale(content_rect, ui.pixels_per_point());
             ui.painter().set(self.where_to_put_background, shape);
         }
     }
@@ -599,6 +672,44 @@ impl Prepared {
         self.paint(ui);
         self.allocate_space(ui)
     }
+}
+
+#[test]
+fn popup_hairlines_respect_frame_overrides_and_opacity() {
+    let mut style = Style::default();
+    let window = Frame::window(&style);
+    let original = Frame::popup(&style);
+    let surface = PopupSurface {
+        fill: Color32::from_white_alpha(200),
+        outline: Color32::BLACK,
+        highlight: Color32::from_white_alpha(150),
+    };
+    style.visuals.popup_surface = Some(surface);
+    let popup = Frame::popup(&style).shadow(Shadow::NONE);
+    assert_eq!(Frame::window(&style), window);
+    assert_eq!(popup.total_margin(), original.total_margin());
+    assert_eq!(popup.stroke(Stroke::NONE).stroke_mode, StrokeMode::Points);
+    assert_eq!(popup.invisible().stroke_mode, StrokeMode::Points);
+
+    let content = Rect::from_min_size(emath::Pos2::ZERO, emath::vec2(120.0, 80.0));
+    let faded = popup.multiply_with_opacity(0.5);
+    let Shape::Vec(shapes) = faded.paint_at_scale(content, 2.0) else {
+        panic!("missing highlighted popup");
+    };
+    let [Shape::Rect(face), Shape::Rect(inner)] = shapes.as_slice() else {
+        panic!("expected only the face and its inner highlight");
+    };
+    assert_eq!(face.rect, original.widget_rect(content));
+    assert_eq!(face.fill, surface.fill.gamma_multiply(0.5));
+    assert_eq!(
+        face.stroke,
+        Stroke::new(0.5, surface.outline.gamma_multiply(0.5))
+    );
+    assert_eq!(inner.rect, face.rect.shrink(0.5));
+    assert_eq!(
+        inner.stroke,
+        Stroke::new(0.5, surface.highlight.gamma_multiply(0.5))
+    );
 }
 
 #[test]

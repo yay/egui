@@ -223,6 +223,7 @@ impl Widget for &mut crate::Frame {
             backdrop,
             fill,
             stroke,
+            stroke_mode: _,
         } = self;
 
         crate::Grid::new("frame")

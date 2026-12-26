@@ -115,6 +115,8 @@ pub struct Visuals {
     pub popup_shadow: Shadow,
     /// Background filter shared by popups, menus and tooltips.
     pub popup_backdrop: Backdrop,
+    /// Override the window fill and outline for menus, popups and tooltips only.
+    pub popup_surface: Option<crate::frame::PopupSurface>,
 
     pub resize_corner_size: f32,
 
@@ -358,6 +360,7 @@ impl Visuals {
             panel_fill: Color32::from_gray(27),
 
             popup_backdrop: Backdrop::NONE,
+            popup_surface: None,
             popup_shadow: Shadow {
                 offset: [6, 10],
                 blur: 8,
@@ -515,6 +518,7 @@ impl Visuals {
 
             popup_shadow,
             popup_backdrop,
+            popup_surface: _,
 
             resize_corner_size,
 
